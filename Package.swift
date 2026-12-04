@@ -12,7 +12,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/MortenGregersen/Bagbutik.git",
-            exact: "24.4.2"
+            exact: "24.4.3"
         ),
         .package(
             url: "https://github.com/pointfreeco/swift-custom-dump.git",

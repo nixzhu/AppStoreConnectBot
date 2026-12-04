@@ -1,19 +1,4 @@
 import ArgumentParser
-import Bagbutik
-
-enum BuildPlatform: String, CaseIterable, ExpressibleByArgument {
-    case iOS
-    case macOS
-
-    var ascPlatform: Platform {
-        switch self {
-        case .iOS:
-            .iOS
-        case .macOS:
-            .macOS
-        }
-    }
-}
 
 struct SubmitBuildToExternalGroupCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -31,7 +16,7 @@ struct SubmitBuildToExternalGroupCommand: AsyncParsableCommand {
         parsing: .upToNextOption,
         help: "Platforms to submit (iOS, macOS). Omit to submit the latest build of any platform."
     )
-    var platform: [BuildPlatform] = []
+    var platform: [AppPlatform] = []
 
     @Option(name: .long, help: "Group Name")
     var groupName: String
@@ -56,7 +41,7 @@ struct SubmitBuildToExternalGroupCommand: AsyncParsableCommand {
 
         let service = try common.service()
 
-        var seen = Set<BuildPlatform>()
+        var seen = Set<AppPlatform>()
         let platforms = platform.filter { seen.insert($0).inserted }
 
         let worker = SubmitBuildToExternalGroupWorker(

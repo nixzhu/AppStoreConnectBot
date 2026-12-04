@@ -1,6 +1,6 @@
-import Foundation
 import ArgumentParser
 import Bagbutik
+import Foundation
 
 struct CommonOptions: ParsableArguments {
     @Option(name: .long, help: "Key ID")

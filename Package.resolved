@@ -1,13 +1,13 @@
 {
-  "originHash" : "59ab5907f423bf1dd2c634383ef3db908c82330604600a181a38c48e92dc3c40",
+  "originHash" : "70aea2da01110b77a5b6a7103a8785d8390bc14ec24d9dd7d9fa59dacf35e08a",
   "pins" : [
     {
       "identity" : "bagbutik",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/MortenGregersen/Bagbutik.git",
       "state" : {
-        "revision" : "d6478fd55fb14a929e704639f324d4b6cad440ec",
-        "version" : "24.4.2"
+        "revision" : "2165659ac9e5bd7df68500025440f6bd3c8b4349",
+        "version" : "24.4.3"
       }
     },
     {

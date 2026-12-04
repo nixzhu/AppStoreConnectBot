@@ -7,7 +7,7 @@ actor SubmitBuildToExternalGroupWorker {
     private let service: BagbutikService
     private let appID: String
     private let buildVersion: String
-    private let platforms: [BuildPlatform]
+    private let platforms: [AppPlatform]
     private let groupName: String
     private let whatsNew: String
     private let maxRetries: Int
@@ -17,7 +17,7 @@ actor SubmitBuildToExternalGroupWorker {
         service: BagbutikService,
         appID: String,
         buildVersion: String,
-        platforms: [BuildPlatform],
+        platforms: [AppPlatform],
         groupName: String,
         whatsNew: String,
         maxRetries: Int,
@@ -68,7 +68,7 @@ actor SubmitBuildToExternalGroupWorker {
     }
 
     private func submit(
-        platforms: [BuildPlatform],
+        platforms: [AppPlatform],
         to group: BetaGroup
     ) async throws {
         for platform in platforms {
@@ -80,7 +80,7 @@ actor SubmitBuildToExternalGroupWorker {
         var retries = 0
 
         while !pending.isEmpty {
-            var stillPending: [(platform: BuildPlatform, reason: PendingReason)] = []
+            var stillPending: [(platform: AppPlatform, reason: PendingReason)] = []
 
             for platform in pending {
                 switch try await lookupBuild(platform: platform) {
@@ -129,7 +129,7 @@ actor SubmitBuildToExternalGroupWorker {
         case missing
         case processing
 
-        func retryMessage(platform: BuildPlatform, buildVersion: String) -> String {
+        func retryMessage(platform: AppPlatform, buildVersion: String) -> String {
             switch self {
             case .missing:
                 "\(platform.rawValue) build \(buildVersion) is not available for now."
@@ -138,7 +138,7 @@ actor SubmitBuildToExternalGroupWorker {
             }
         }
 
-        func failureMessage(platform: BuildPlatform, buildVersion: String) -> String {
+        func failureMessage(platform: AppPlatform, buildVersion: String) -> String {
             switch self {
             case .missing:
                 "No \(platform.rawValue) build \(buildVersion) found."
@@ -154,7 +154,7 @@ actor SubmitBuildToExternalGroupWorker {
         case rejected(String)
     }
 
-    private func lookupBuild(platform: BuildPlatform) async throws -> BuildLookup {
+    private func lookupBuild(platform: AppPlatform) async throws -> BuildLookup {
         let response = try await service.request(
             .listBuildsV1(
                 filters: [
