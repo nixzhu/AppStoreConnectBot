@@ -1,4 +1,5 @@
 import Foundation
+import ArgumentParser
 import Bagbutik
 import CustomDump
 
@@ -6,6 +7,7 @@ actor SubmitBuildToExternalGroupWorker {
     private let service: BagbutikService
     private let appID: String
     private let buildVersion: String
+    private let platforms: [BuildPlatform]
     private let groupName: String
     private let whatsNew: String
     private let maxRetries: Int
@@ -15,6 +17,7 @@ actor SubmitBuildToExternalGroupWorker {
         service: BagbutikService,
         appID: String,
         buildVersion: String,
+        platforms: [BuildPlatform],
         groupName: String,
         whatsNew: String,
         maxRetries: Int,
@@ -23,6 +26,7 @@ actor SubmitBuildToExternalGroupWorker {
         self.service = service
         self.appID = appID
         self.buildVersion = buildVersion
+        self.platforms = platforms
         self.groupName = groupName
         self.whatsNew = whatsNew
         self.maxRetries = maxRetries
@@ -30,25 +34,6 @@ actor SubmitBuildToExternalGroupWorker {
     }
 
     func run() async throws {
-        print("➡️  Find build…")
-
-        guard let build = try await findBuild() else {
-            print("❌  No builds found.")
-            return
-        }
-
-        if verbose {
-            customDump(build, name: "Build")
-        }
-
-        print("➡️  Update WhatsNew of build…")
-
-        let localization = try await updateWhatsNew(of: build)
-
-        if verbose {
-            customDump(localization, name: "Localization")
-        }
-
         print("➡️  Find group…")
 
         guard let group = try await externalGroup() else {
@@ -60,29 +45,195 @@ actor SubmitBuildToExternalGroupWorker {
             customDump(group, name: "Group")
         }
 
-        print("➡️  Add build to group if needed…")
+        if platforms.isEmpty {
+            try await submitLatestBuild(to: group)
+        } else {
+            try await submit(platforms: platforms, to: group)
+        }
+    }
+
+    private func submitLatestBuild(to group: BetaGroup) async throws {
+        print("➡️  Find build…")
+
+        guard let build = try await findLatestBuild() else {
+            print("❌  No builds found.")
+            return
+        }
+
+        if verbose {
+            customDump(build, name: "Build")
+        }
+
+        try await publish(build, to: group, platformName: nil)
+    }
+
+    private func submit(
+        platforms: [BuildPlatform],
+        to group: BetaGroup
+    ) async throws {
+        for platform in platforms {
+            print("➡️  Find \(platform.rawValue) build…")
+        }
+
+        var pending = platforms
+        var failures: [String] = []
+        var retries = 0
+
+        while !pending.isEmpty {
+            var stillPending: [(platform: BuildPlatform, reason: PendingReason)] = []
+
+            for platform in pending {
+                switch try await lookupBuild(platform: platform) {
+                case .found(let build):
+                    if verbose {
+                        customDump(build, name: "\(platform.rawValue) Build")
+                    }
+                    try await publish(build, to: group, platformName: platform.rawValue)
+                case .pending(let reason):
+                    stillPending.append((platform, reason))
+                case .rejected(let message):
+                    print("❌  \(message)")
+                    failures.append(message)
+                }
+            }
+
+            pending = stillPending.map(\.platform)
+
+            if pending.isEmpty {
+                break
+            }
+
+            if retries < maxRetries {
+                for item in stillPending {
+                    print(item.reason.retryMessage(platform: item.platform, buildVersion: buildVersion))
+                }
+                retries += 1
+                print("Retry in 60 seconds…")
+                try await Task.sleep(for: .seconds(60))
+            } else {
+                for item in stillPending {
+                    let message = item.reason.failureMessage(platform: item.platform, buildVersion: buildVersion)
+                    print("❌  \(message)")
+                    failures.append(message)
+                }
+                break
+            }
+        }
+
+        if !failures.isEmpty {
+            throw ExitCode.failure
+        }
+    }
+
+    private enum PendingReason {
+        case missing
+        case processing
+
+        func retryMessage(platform: BuildPlatform, buildVersion: String) -> String {
+            switch self {
+            case .missing:
+                "\(platform.rawValue) build \(buildVersion) is not available for now."
+            case .processing:
+                "\(platform.rawValue) build \(buildVersion) is still processing."
+            }
+        }
+
+        func failureMessage(platform: BuildPlatform, buildVersion: String) -> String {
+            switch self {
+            case .missing:
+                "No \(platform.rawValue) build \(buildVersion) found."
+            case .processing:
+                "\(platform.rawValue) build \(buildVersion) is still processing."
+            }
+        }
+    }
+
+    private enum BuildLookup {
+        case found(Build)
+        case pending(PendingReason)
+        case rejected(String)
+    }
+
+    private func lookupBuild(platform: BuildPlatform) async throws -> BuildLookup {
+        let response = try await service.request(
+            .listBuildsV1(
+                filters: [
+                    .app([appID]),
+                    .preReleaseVersion_platform([platform.ascPlatform]),
+                    .version([buildVersion]),
+                ],
+                includes: [.betaGroups],
+                sorts: [.uploadedDateDescending],
+                limits: [
+                    .betaGroups(50),
+                    .limit(1),
+                ]
+            )
+        )
+
+        guard let build = response.data.first else {
+            return .pending(.missing)
+        }
+
+        switch build.attributes?.processingState {
+        case .valid:
+            return .found(build)
+        case .failed:
+            return .rejected("\(platform.rawValue) build \(buildVersion) failed processing.")
+        case .invalid:
+            return .rejected("\(platform.rawValue) build \(buildVersion) is invalid.")
+        case .processing:
+            return .pending(.processing)
+        case .none:
+            return .found(build)
+        }
+    }
+
+    private func publish(
+        _ build: Build,
+        to group: BetaGroup,
+        platformName: String?
+    ) async throws {
+        let label = platformName.map { "\($0) build" } ?? "build"
+
+        print("➡️  Update WhatsNew of \(label)…")
+
+        let localization = try await updateWhatsNew(of: build)
+
+        if verbose {
+            customDump(localization, name: platformName.map { "\($0) Localization" } ?? "Localization")
+        }
+
+        print("➡️  Add \(label) to group if needed…")
 
         try await addBuildToGroupIfNeeded(build: build, group: group)
 
         let submissions = try await submissions(for: build)
 
         guard submissions.isEmpty else {
+            if let platformName {
+                print("⚠️  \(platformName) build \(buildVersion) already has a beta review submission.")
+            }
             customDump(submissions, name: "⚠️  Existing submissions")
             return
         }
 
-        print("➡️  Submit build to review…")
+        print("➡️  Submit \(label) to review…")
 
         let submission = try await submitBuildToReview(build: build)
 
         if verbose {
-            customDump(submission, name: "Submission")
+            customDump(submission, name: platformName.map { "\($0) Submission" } ?? "Submission")
         }
 
-        print("✅  Build \(buildVersion) is submitted to TestFlight.")
+        if let platformName {
+            print("✅  \(platformName) build \(buildVersion) is submitted to TestFlight.")
+        } else {
+            print("✅  Build \(buildVersion) is submitted to TestFlight.")
+        }
     }
 
-    private func findBuild() async throws -> Build? {
+    private func findLatestBuild() async throws -> Build? {
         enum Outcome {
             case found(Build)
             case notFound
@@ -93,7 +244,11 @@ actor SubmitBuildToExternalGroupWorker {
             let response = try await service.request(
                 .listBuildsV1(
                     filters: [.app([appID])],
-                    limits: [.limit(1)]
+                    includes: [.betaGroups],
+                    limits: [
+                        .betaGroups(50),
+                        .limit(1),
+                    ]
                 )
             )
 
