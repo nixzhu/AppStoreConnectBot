@@ -1,5 +1,5 @@
 {
-  "originHash" : "70aea2da01110b77a5b6a7103a8785d8390bc14ec24d9dd7d9fa59dacf35e08a",
+  "originHash" : "f61107052f23d4948b067104f9a3a75473c8c4d9d4730474d9578a8cd5aff8c8",
   "pins" : [
     {
       "identity" : "bagbutik",
@@ -53,6 +53,24 @@
       "state" : {
         "revision" : "b23bb4493c439d3e05152bc167014235ba3d47fc",
         "version" : "2.1.2"
+      }
+    },
+    {
+      "identity" : "swift-subprocess",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-subprocess.git",
+      "state" : {
+        "revision" : "dda3085728cb1601941269d1a0c152718ea98715",
+        "version" : "1.0.3"
+      }
+    },
+    {
+      "identity" : "swift-system",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-system",
+      "state" : {
+        "revision" : "640e5755b5826f4437eaeedd366fd776737db62c",
+        "version" : "1.9.0"
       }
     }
   ],

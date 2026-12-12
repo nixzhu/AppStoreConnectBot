@@ -18,6 +18,10 @@ let package = Package(
             url: "https://github.com/pointfreeco/swift-custom-dump.git",
             exact: "1.7.3"
         ),
+        .package(
+            url: "https://github.com/swiftlang/swift-subprocess.git",
+            exact: "1.0.3"
+        ),
     ],
     targets: [
         .executableTarget(
@@ -34,6 +38,10 @@ let package = Package(
                 .product(
                     name: "CustomDump",
                     package: "swift-custom-dump"
+                ),
+                .product(
+                    name: "Subprocess",
+                    package: "swift-subprocess"
                 ),
             ],
             swiftSettings: [

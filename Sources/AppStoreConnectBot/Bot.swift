@@ -6,6 +6,7 @@ struct Bot: AsyncParsableCommand {
         subcommands: [
             PrepareVersionCommand.self,
             SubmitBuildToExternalGroupCommand.self,
+            UploadBuildCommand.self,
         ]
     )
 }

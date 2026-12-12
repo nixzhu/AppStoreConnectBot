@@ -1,13 +1,10 @@
+import Foundation
 import ArgumentParser
 import Bagbutik
-import Foundation
 
 struct CommonOptions: ParsableArguments {
-    @Option(name: .long, help: "Key ID")
-    var keyID: String
-
-    @Option(name: .long, help: "Issuer ID")
-    var issuerID: String
+    @OptionGroup
+    var auth: AuthOptions
 
     @Option(name: .long, help: "App ID")
     var appID: String
@@ -16,9 +13,9 @@ struct CommonOptions: ParsableArguments {
         // swiftformat:disable acronyms
         try .init(
             jwt: .init(
-                keyId: keyID,
-                issuerId: issuerID,
-                privateKeyPath: "~/.private_keys/AuthKey_\(keyID).p8"
+                keyId: auth.keyID,
+                issuerId: auth.issuerID,
+                privateKeyPath: auth.privateKeyPath
             ),
             fetchData: { request, delegate in
                 try await URLSession.shared.data(for: request, delegate: delegate)
