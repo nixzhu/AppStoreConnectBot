@@ -1,6 +1,7 @@
 import Foundation
 import Bagbutik
 import CryptoKit
+import ImageIO
 
 struct PrepareVersionError: LocalizedError {
     var errorDescription: String?
@@ -15,6 +16,8 @@ actor PrepareVersionWorker {
     private let appID: String
     private let input: PrepareVersionInput
     private var versionLocalizations: [String: String] = [:]
+    private var assetLibraryID: String?
+    private var assetCatalog: AssetLibraryCatalog?
 
     init(service: BagbutikService, appID: String, input: PrepareVersionInput) {
         self.service = service
@@ -317,199 +320,380 @@ actor PrepareVersionWorker {
 
     private func replaceScreenshots(_ set: MediaSet<URL>, localizationID: String) async throws {
         let label = "\(set.locale) \(set.display.rawValue)"
+        let group = try await placementGroup(for: set.display)
+        let files = set.files ?? []
+        if !files.isEmpty {
+            print("➡️  Replace \(label) screenshots…")
+        }
+        let removedSet = try await deleteLegacyScreenshotSet(set.display, localizationID: localizationID, label: label)
+        let removedPlacements = try await deletePlacements(
+            localizationID: localizationID,
+            groupID: group.id,
+            placementType: .appScreenshot
+        )
+        guard !files.isEmpty else {
+            if removedSet || removedPlacements.removed {
+                print("➡️  Clear \(label) screenshots…")
+            } else {
+                print("➡️  \(label) screenshots are already empty.")
+            }
+            try await deleteUnusedLibraryAssets(removedPlacements.assets, kind: "screenshot")
+            return
+        }
+
+        let libraryID = try await appAssetLibraryID()
+        var placementIDs: [String] = []
+        for file in files {
+            try await placementIDs.append(
+                uploadScreenshot(file: file, libraryID: libraryID, group: group, localizationID: localizationID, label: label)
+            )
+        }
+        try await orderPlacements(placementIDs, groupID: group.id, localizationID: localizationID, label: label, kind: "screenshot")
+        try await deleteUnusedLibraryAssets(removedPlacements.assets, kind: "screenshot")
+    }
+
+    private func replacePreviews(_ set: MediaSet<PreviewFile>, localizationID: String) async throws {
+        let label = "\(set.locale) \(set.display.rawValue)"
+        let group = try await placementGroup(for: set.display)
+        let files = set.files ?? []
+        if !files.isEmpty {
+            print("➡️  Replace \(label) previews…")
+        }
+        let removedSet = try await deleteLegacyPreviewSet(set.display, localizationID: localizationID, label: label)
+        let removedPlacements = try await deletePlacements(
+            localizationID: localizationID,
+            groupID: group.id,
+            placementType: .appPreview
+        )
+        guard !files.isEmpty else {
+            if removedSet || removedPlacements.removed {
+                print("➡️  Clear \(label) previews…")
+            } else {
+                print("➡️  \(label) previews are already empty.")
+            }
+            try await deleteUnusedLibraryAssets(removedPlacements.assets, kind: "preview")
+            return
+        }
+
+        let libraryID = try await appAssetLibraryID()
+        var placementIDs: [String] = []
+        for file in files {
+            try await placementIDs.append(
+                uploadPreview(file: file, libraryID: libraryID, groupID: group.id, localizationID: localizationID)
+            )
+        }
+        try await orderPlacements(placementIDs, groupID: group.id, localizationID: localizationID, label: label, kind: "preview")
+        try await deleteUnusedLibraryAssets(removedPlacements.assets, kind: "preview")
+    }
+
+    private func placementGroup(for display: StoreDisplay) async throws -> AssetLibraryGroup {
+        if assetCatalog == nil {
+            let response = try await request(
+                Request<AssetLibraryRefDataResponse, ErrorResponse>(
+                    path: "/v1/appAssetLibraryRefData",
+                    method: .get
+                )
+            )
+            assetCatalog = AssetLibraryCatalog(response)
+        }
+        guard let assetCatalog else {
+            throw PrepareVersionError("App Store Connect did not return asset library reference data.")
+        }
+
+        return try assetCatalog.placementGroup(for: display)
+    }
+
+    private func appAssetLibraryID() async throws -> String {
+        if let assetLibraryID {
+            return assetLibraryID
+        }
+
+        let id = try await request(.getAssetLibraryForAppV1(id: appID)).data.id
+        assetLibraryID = id
+        return id
+    }
+
+    private struct LibraryAsset: Hashable {
+        enum Kind: Hashable {
+            case image
+            case video
+        }
+
+        var kind: Kind
+        var id: String
+    }
+
+    private struct PlacementRemoval {
+        var removed: Bool
+        var assets: [LibraryAsset]
+    }
+
+    private func deletePlacements(
+        localizationID: String,
+        groupID: String,
+        placementType: AppAssetLibraryPlacementType
+    ) async throws -> PlacementRemoval {
+        let placements = try await requestAll(
+            .listPlacementsForAppStoreVersionLocalizationV1(
+                id: localizationID,
+                filters: [
+                    .placementGroup([groupID]),
+                    .placementType([placementType]),
+                ],
+                limit: 200
+            )
+        )
+        for placement in placements {
+            _ = try await request(.deleteAppAssetLibraryPlacementV1(id: placement.id))
+        }
+        return PlacementRemoval(removed: !placements.isEmpty, assets: libraryAssets(in: placements))
+    }
+
+    /// Deletes assets that this replacement unplaced, when nothing else still places them and Apple allows the delete.
+    private func deleteUnusedLibraryAssets(_ assets: [LibraryAsset], kind: String) async throws {
+        var deleted = 0
+        for asset in assets {
+            guard try await libraryAssetIsUnused(asset) else { continue }
+            guard try await deleteLibraryAsset(asset) else { continue }
+
+            deleted += 1
+        }
+        guard deleted > 0 else { return }
+
+        let noun = deleted == 1 ? kind : "\(kind)s"
+        print("➡️  Delete \(deleted) unused \(noun)…")
+    }
+
+    private func libraryAssetIsUnused(_ asset: LibraryAsset) async throws -> Bool {
+        let placements: [AppAssetLibraryPlacement] = switch asset.kind {
+        case .image:
+            try await requestAll(.listPlacementsForAppAssetLibraryImageV1(id: asset.id, limit: 1))
+        case .video:
+            try await requestAll(.listPlacementsForAppAssetLibraryVideoV1(id: asset.id, limit: 1))
+        }
+        return placements.isEmpty
+    }
+
+    private func deleteLibraryAsset(_ asset: LibraryAsset) async throws -> Bool {
+        do {
+            switch asset.kind {
+            case .image:
+                _ = try await service.request(.deleteAppAssetLibraryImageV1(id: asset.id))
+            case .video:
+                _ = try await service.request(.deleteAppAssetLibraryVideoV1(id: asset.id))
+            }
+            return true
+        } catch let error as ServiceError {
+            switch error {
+            case .conflict, .notFound:
+                return false
+            default:
+                if let response = error.errorResponse {
+                    throw PrepareVersionError(response.prepareVersionMessage)
+                }
+                throw error
+            }
+        }
+    }
+
+    private func libraryAssets(in placements: [AppAssetLibraryPlacement]) -> [LibraryAsset] {
+        var seen = Set<LibraryAsset>()
+        var assets: [LibraryAsset] = []
+        for placement in placements {
+            if let id = placement.relationships?.image?.data?.id {
+                let asset = LibraryAsset(kind: .image, id: id)
+                if seen.insert(asset).inserted {
+                    assets.append(asset)
+                }
+            }
+            if let id = placement.relationships?.video?.data?.id {
+                let asset = LibraryAsset(kind: .video, id: id)
+                if seen.insert(asset).inserted {
+                    assets.append(asset)
+                }
+            }
+        }
+        return assets
+    }
+
+    private func deleteLegacyScreenshotSet(
+        _ display: StoreDisplay,
+        localizationID: String,
+        label: String
+    ) async throws -> Bool {
+        guard let displayType = display.legacyScreenshotDisplayType else { return false }
+
         let existing = try await requestAll(
             .listAppScreenshotSetsForAppStoreVersionLocalizationV1(
                 id: localizationID,
-                filters: [.screenshotDisplayType([set.display.screenshotDisplayType])],
+                filters: [.screenshotDisplayType([displayType])],
                 limits: [.limit(10)]
             )
         )
         if existing.count > 1 {
             throw PrepareVersionError("Found more than one \(label) screenshot set.")
         }
+        guard let screenshotSet = existing.first else { return false }
 
-        guard let files = set.files, !files.isEmpty else {
-            if let screenshotSet = existing.first {
-                print("➡️  Clear \(label) screenshots…")
-                _ = try await request(.deleteAppScreenshotSetV1(id: screenshotSet.id))
-            } else {
-                print("➡️  \(label) screenshots are already empty.")
-            }
-            return
-        }
-
-        print("➡️  Replace \(label) screenshots…")
-        let screenshotSet: AppScreenshotSet
-        if let found = existing.first {
-            let current = try await requestAll(
-                .listAppScreenshotsForAppScreenshotSetV1(id: found.id, limit: 200)
-            )
-            for screenshot in current {
-                _ = try await request(.deleteAppScreenshotV1(id: screenshot.id))
-            }
-            screenshotSet = found
-        } else {
-            screenshotSet = try await request(
-                .createAppScreenshotSetV1(
-                    requestBody: .init(
-                        data: .init(
-                            attributes: .init(screenshotDisplayType: set.display.screenshotDisplayType),
-                            relationships: .init(
-                                appStoreVersionLocalization: .init(data: .init(id: localizationID))
-                            )
-                        )
-                    )
-                )
-            ).data
-        }
-
-        var ids: [String] = []
-        for file in files {
-            try await ids.append(uploadScreenshot(file: file, setID: screenshotSet.id))
-        }
-        print("➡️  Set \(label) screenshot order…")
-        _ = try await request(
-            .replaceAppScreenshotsForAppScreenshotSetV1(
-                id: screenshotSet.id,
-                requestBody: .init(data: ids.map { .init(id: $0) })
-            )
-        )
+        _ = try await request(.deleteAppScreenshotSetV1(id: screenshotSet.id))
+        return true
     }
 
-    private func replacePreviews(_ set: MediaSet<PreviewFile>, localizationID: String) async throws {
-        let label = "\(set.locale) \(set.display.rawValue)"
+    private func deleteLegacyPreviewSet(
+        _ display: StoreDisplay,
+        localizationID: String,
+        label: String
+    ) async throws -> Bool {
+        guard let previewType = display.legacyPreviewType else { return false }
+
         let existing = try await requestAll(
             .listAppPreviewSetsForAppStoreVersionLocalizationV1(
                 id: localizationID,
-                filters: [.previewType([set.display.previewType])],
+                filters: [.previewType([previewType])],
                 limits: [.limit(10)]
             )
         )
         if existing.count > 1 {
             throw PrepareVersionError("Found more than one \(label) preview set.")
         }
+        guard let previewSet = existing.first else { return false }
 
-        guard let files = set.files, !files.isEmpty else {
-            if let previewSet = existing.first {
-                print("➡️  Clear \(label) previews…")
-                _ = try await request(.deleteAppPreviewSetV1(id: previewSet.id))
-            } else {
-                print("➡️  \(label) previews are already empty.")
-            }
-            return
-        }
+        _ = try await request(.deleteAppPreviewSetV1(id: previewSet.id))
+        return true
+    }
 
-        print("➡️  Replace \(label) previews…")
-        let previewSet: AppPreviewSet
-        if let found = existing.first {
-            let current = try await requestAll(
-                .listAppPreviewsForAppPreviewSetV1(id: found.id, limit: 200)
-            )
-            for preview in current {
-                _ = try await request(.deleteAppPreviewV1(id: preview.id))
-            }
-            previewSet = found
-        } else {
-            previewSet = try await request(
-                .createAppPreviewSetV1(
-                    requestBody: .init(
-                        data: .init(
-                            attributes: .init(previewType: set.display.previewType),
-                            relationships: .init(
-                                appStoreVersionLocalization: .init(data: .init(id: localizationID))
-                            )
+    private func orderPlacements(
+        _ placementIDs: [String],
+        groupID: String,
+        localizationID: String,
+        label: String,
+        kind: String
+    ) async throws {
+        print("➡️  Set \(label) \(kind) order…")
+        _ = try await request(
+            .createAppAssetLibraryPlacementOrderingRequestV1(
+                requestBody: .init(
+                    data: .init(
+                        attributes: .init(placementGroup: groupID),
+                        relationships: .init(
+                            appStoreVersionLocalization: .init(data: .init(id: localizationID)),
+                            orderedPlacements: .init(data: placementIDs.map { .init(id: $0) })
                         )
                     )
                 )
-            ).data
-        }
-
-        var ids: [String] = []
-        for file in files {
-            try await ids.append(uploadPreview(file: file, setID: previewSet.id))
-        }
-        print("➡️  Set \(label) preview order…")
-        _ = try await request(
-            .replaceAppPreviewsForAppPreviewSetV1(
-                id: previewSet.id,
-                requestBody: .init(data: ids.map { .init(id: $0) })
             )
         )
     }
 
-    private func uploadScreenshot(file: URL, setID: String) async throws -> String {
+    private func uploadScreenshot(
+        file: URL,
+        libraryID: String,
+        group: AssetLibraryGroup,
+        localizationID: String,
+        label: String
+    ) async throws -> String {
+        let size = try pixelSize(of: file)
+        if !group.screenshotSizes.isEmpty,
+           !group.screenshotSizes.contains(where: { $0.contains(width: size.width, height: size.height) })
+        {
+            let accepted = group.screenshotSizes.map(\.label).sorted().joined(separator: ", ")
+            throw PrepareVersionError(
+                "`\(file.lastPathComponent)` is \(size.width)x\(size.height), which \(label) does not accept. Accepted sizes: \(accepted)."
+            )
+        }
+
         let data = try Data(contentsOf: file)
         let fileName = file.lastPathComponent
         print("➡️  Upload \(fileName)…")
         let created = try await request(
-            .createAppScreenshotV1(
+            .createAppAssetLibraryImageV1(
                 requestBody: .init(
                     data: .init(
-                        attributes: .init(fileName: fileName, fileSize: data.count),
-                        relationships: .init(
-                            appScreenshotSet: .init(data: .init(id: setID))
-                        )
+                        attributes: .init(
+                            category: .appScreenshotsAndPreviews,
+                            fileName: fileName,
+                            fileSize: data.count
+                        ),
+                        relationships: .init(assetLibrary: .init(data: .init(id: libraryID)))
                     )
                 )
             )
         ).data
-        try await upload(
-            data,
-            operations: created.attributes?.uploadOperations ?? [],
-            fileName: fileName
-        )
+        try await upload(data, operations: created.uploadOperations, fileName: fileName)
         _ = try await request(
-            .updateAppScreenshotV1(
+            .updateAppAssetLibraryImageV1(
                 id: created.id,
+                requestBody: .init(data: .init(id: created.id, attributes: .init(uploaded: true)))
+            )
+        )
+        return try await request(
+            .createAppAssetLibraryPlacementV1(
                 requestBody: .init(
                     data: .init(
-                        id: created.id,
-                        attributes: .init(sourceFileChecksum: md5Hex(data), uploaded: true)
+                        attributes: .init(placementGroup: group.id, placementType: .appScreenshot),
+                        relationships: .init(
+                            appStoreVersionLocalization: .init(data: .init(id: localizationID)),
+                            image: .init(data: .init(id: created.id))
+                        )
                     )
                 )
             )
         )
-        return created.id
+        .data
+        .id
     }
 
-    private func uploadPreview(file: PreviewFile, setID: String) async throws -> String {
+    private func uploadPreview(
+        file: PreviewFile,
+        libraryID: String,
+        groupID: String,
+        localizationID: String
+    ) async throws -> String {
         let data = try Data(contentsOf: file.url)
         let fileName = file.url.lastPathComponent
         print("➡️  Upload \(fileName)…")
         let created = try await request(
-            .createAppPreviewV1(
+            .createAppAssetLibraryVideoV1(
                 requestBody: .init(
                     data: .init(
                         attributes: .init(
+                            category: .appScreenshotsAndPreviews,
                             fileName: fileName,
                             fileSize: data.count,
-                            mimeType: previewMIMEType(for: file.url),
                             previewFrameTimeCode: file.frame
                         ),
-                        relationships: .init(
-                            appPreviewSet: .init(data: .init(id: setID))
-                        )
+                        relationships: .init(assetLibrary: .init(data: .init(id: libraryID)))
                     )
                 )
             )
         ).data
-        try await upload(
-            data,
-            operations: created.attributes?.uploadOperations ?? [],
-            fileName: fileName
-        )
+        try await upload(data, operations: created.uploadOperations, fileName: fileName)
         _ = try await request(
-            .updateAppPreviewV1(
+            .updateAppAssetLibraryVideoV1(
                 id: created.id,
                 requestBody: .init(
                     data: .init(
                         id: created.id,
-                        attributes: .init(sourceFileChecksum: md5Hex(data), uploaded: true)
+                        attributes: .init(previewFrameTimeCode: file.frame, uploaded: true)
                     )
                 )
             )
         )
-        return created.id
+        return try await request(
+            .createAppAssetLibraryPlacementV1(
+                requestBody: .init(
+                    data: .init(
+                        attributes: .init(placementGroup: groupID, placementType: .appPreview),
+                        relationships: .init(
+                            appStoreVersionLocalization: .init(data: .init(id: localizationID)),
+                            video: .init(data: .init(id: created.id))
+                        )
+                    )
+                )
+            )
+        )
+        .data
+        .id
     }
 
     private func writeReview(versionID: String) async throws {
@@ -632,6 +816,18 @@ actor PrepareVersionWorker {
         )
     }
 
+    private func pixelSize(of file: URL) throws -> (width: Int, height: Int) {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary?,
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+        else {
+            throw PrepareVersionError("Could not read the pixel size of `\(file.lastPathComponent)`.")
+        }
+
+        return (width, height)
+    }
+
     private func upload(_ data: Data, operations: [UploadOperation], fileName: String) async throws {
         if operations.isEmpty {
             throw PrepareVersionError("App Store Connect did not return an upload URL for `\(fileName)`.")
@@ -661,19 +857,6 @@ actor PrepareVersionWorker {
             guard (200..<300).contains(status) else {
                 throw PrepareVersionError("Upload of `\(fileName)` failed with status \(status).")
             }
-        }
-    }
-
-    private func previewMIMEType(for url: URL) -> String {
-        switch url.pathExtension.lowercased() {
-        case "mov":
-            "video/quicktime"
-        case "mp4":
-            "video/mp4"
-        case "m4v":
-            "video/x-m4v"
-        default:
-            "application/octet-stream"
         }
     }
 
@@ -830,6 +1013,28 @@ private struct DynamicCodingKey: CodingKey {
 
     init?(intValue _: Int) {
         nil
+    }
+}
+
+extension AppAssetLibraryImage {
+    fileprivate var uploadOperations: [UploadOperation] {
+        switch attributes {
+        case .appAssetLibraryImageAwaitingUploadAttributes(let attributes):
+            attributes.uploadOperations ?? []
+        default:
+            []
+        }
+    }
+}
+
+extension AppAssetLibraryVideo {
+    fileprivate var uploadOperations: [UploadOperation] {
+        switch attributes {
+        case .appAssetLibraryVideoAwaitingUploadAttributes(let attributes):
+            attributes.uploadOperations ?? []
+        default:
+            []
+        }
     }
 }
 

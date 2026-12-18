@@ -53,13 +53,13 @@ struct PrepareVersionCommand: AsyncParsableCommand {
 
     @Option(
         name: .long,
-        help: "Screenshot file, as locale/size=@file. Repeat in App Store order. locale/size= clears that size."
+        help: "Screenshot file, as locale/size=@file. Repeat in App Store order. locale/size= clears that size. Sizes are iPhone, iPhoneDuo, iPad, and Mac."
     )
     var screenshot: [String] = []
 
     @Option(
         name: .long,
-        help: "Preview file, as locale/size=@file or locale/size=@file,frame=time. Repeat in App Store order. A size allows at most 3. locale/size= clears that size."
+        help: "Preview file, as locale/size=@file or locale/size=@file,frame=time. Repeat in App Store order. A size allows at most 3. locale/size= clears that size. Sizes are iPhone, iPhoneDuo, iPad, and Mac."
     )
     var preview: [String] = []
 

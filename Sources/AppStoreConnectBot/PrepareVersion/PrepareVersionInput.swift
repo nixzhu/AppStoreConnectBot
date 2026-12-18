@@ -82,107 +82,85 @@ struct ReviewInput: Sendable {
     }
 }
 
-enum StoreDisplay: String, CaseIterable, Sendable {
-    case iphone67 = "iphone-67"
-    case iphone65 = "iphone-65"
-    case iphone61 = "iphone-61"
-    case iphone58 = "iphone-58"
-    case iphone55 = "iphone-55"
-    case iphone47 = "iphone-47"
-    case iphone40 = "iphone-40"
-    case iphone35 = "iphone-35"
-    case ipad129 = "ipad-129"
-    case ipad1292g = "ipad-129-2g"
-    case ipad11 = "ipad-11"
-    case ipad105 = "ipad-105"
-    case ipad97 = "ipad-97"
-    case mac
-    case appleTV = "apple-tv"
-    case vision
+struct PixelSize: Equatable, Sendable {
+    var width: Int
+    var height: Int
+}
 
-    var allowedPlatform: AppPlatform? {
+enum StoreDisplay: String, CaseIterable, Sendable {
+    case iPhone
+    case iPhoneDuo
+    case iPad
+    case mac = "Mac"
+
+    var allowedPlatform: AppPlatform {
         switch self {
-        case .iphone67, .iphone65, .iphone61, .iphone58, .iphone55, .iphone47, .iphone40, .iphone35,
-             .ipad129, .ipad1292g, .ipad11, .ipad105, .ipad97:
+        case .iPhone, .iPhoneDuo, .iPad:
             .iOS
         case .mac:
             .macOS
-        case .appleTV, .vision:
+        }
+    }
+
+    /// Display class from the asset-library reference data. Nil when the slot is identified by platform.
+    var displayClassID: String? {
+        switch self {
+        case .iPhone:
+            "IPHONE_DYNAMIC_ISLAND_LARGE_DISPLAY"
+        case .iPhoneDuo:
+            "IPHONE_DUO"
+        case .iPad:
+            "IPAD_13_DISPLAY"
+        case .mac:
             nil
         }
     }
 
-    var screenshotDisplayType: ScreenshotDisplayType {
+    /// Used when a display class is not enough. Mac has one App Store placement group.
+    var placementPlatform: String? {
         switch self {
-        case .iphone67:
-            .appIphone67
-        case .iphone65:
-            .appIphone65
-        case .iphone61:
-            .appIphone61
-        case .iphone58:
-            .appIphone58
-        case .iphone55:
-            .appIphone55
-        case .iphone47:
-            .appIphone47
-        case .iphone40:
-            .appIphone40
-        case .iphone35:
-            .appIphone35
-        case .ipad129:
-            .appIpadPro3Gen129
-        case .ipad1292g:
-            .appIpadPro129
-        case .ipad11:
-            .appIpadPro3Gen11
-        case .ipad105:
-            .appIpad105
-        case .ipad97:
-            .appIpad97
         case .mac:
-            .appDesktop
-        case .appleTV:
-            .appAppleTV
-        case .vision:
-            .appAppleVisionPro
+            "MAC_APP_STORE"
+        case .iPhone, .iPhoneDuo, .iPad:
+            nil
         }
     }
 
-    var previewType: PreviewType {
+    /// Portrait size of the outer iPhone Duo display. That display class also covers the inner display.
+    var screenshotSize: PixelSize? {
         switch self {
-        case .iphone67:
+        case .iPhoneDuo:
+            PixelSize(width: 1398, height: 2034)
+        case .iPhone, .iPad, .mac:
+            nil
+        }
+    }
+
+    /// The deprecated screenshot set to remove when this size is replaced. iPhone Duo has no set.
+    var legacyScreenshotDisplayType: ScreenshotDisplayType? {
+        switch self {
+        case .iPhone:
+            .appIphone67
+        case .iPad:
+            .appIpadPro3Gen129
+        case .mac:
+            .appDesktop
+        case .iPhoneDuo:
+            nil
+        }
+    }
+
+    /// The deprecated preview set to remove when this size is replaced. iPhone Duo has no set.
+    var legacyPreviewType: PreviewType? {
+        switch self {
+        case .iPhone:
             .iPhone67
-        case .iphone65:
-            .iPhone65
-        case .iphone61:
-            .iPhone61
-        case .iphone58:
-            .iPhone58
-        case .iphone55:
-            .iPhone55
-        case .iphone47:
-            .iPhone47
-        case .iphone40:
-            .iPhone40
-        case .iphone35:
-            .iPhone35
-        case .ipad129:
+        case .iPad:
             .iPadPro3Gen129
-        case .ipad1292g:
-            .iPadPro129
-        case .ipad11:
-            .iPadPro3Gen11
-        case .ipad105:
-            .iPad105
-        case .ipad97:
-            .iPad97
         case .mac:
             .desktop
-        case .appleTV:
-            .appleTV
-        case .vision:
-            .appleVisionPro
+        case .iPhoneDuo:
+            nil
         }
     }
 }
@@ -388,9 +366,6 @@ private func splitMedia(
         throw ValidationError("Unknown size `\(size)`. Use \(names).")
     }
 
-    if display.allowedPlatform == nil {
-        throw ValidationError("`\(display.rawValue)` is not an iOS or macOS size.")
-    }
     if display.allowedPlatform != platform {
         throw ValidationError("`\(display.rawValue)` is not a \(platform.rawValue) size.")
     }
