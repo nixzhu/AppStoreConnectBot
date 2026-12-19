@@ -6,7 +6,7 @@ BINDIR ?= $(PREFIX)/bin
 PRODUCT := AppStoreConnectBot
 CONFIGURATION := release
 
-.PHONY: release install uninstall clean
+.PHONY: release install uninstall clean format outdated
 
 release:
 	swift build -c $(CONFIGURATION) --product $(PRODUCT)
@@ -21,3 +21,9 @@ uninstall:
 
 clean:
 	swift package clean
+
+format:
+	swiftformat .
+
+outdated:
+	swift-outdated --ignore-prerelease
